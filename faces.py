@@ -21,8 +21,7 @@ def clean_name(name):
 
 class FaceEngine:
     def __init__(self, faces_dir, threshold=0.36):
-        ver = tuple(int(x) for x in cv2.__version__.split(".")[:2])
-        det = "face_detection_yunet_2023mar.onnx" if ver >= (4, 8) else "face_detection_yunet_2022mar.onnx"
+        det = "face_detection_yunet_2023mar.onnx"  # needs OpenCV 4.8 or newer
         self.detector = cv2.FaceDetectorYN.create(os.path.join(MODELS, det), "", (320, 320), 0.8, 0.3, 50)
         self.recognizer = cv2.FaceRecognizerSF.create(os.path.join(MODELS, "face_recognition_sface_2021dec.onnx"), "")
         self.threshold = threshold
