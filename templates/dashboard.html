@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bathroom tracker</title>
+{% include "base_style.html" %}
+<style>
+#hero{padding:24px 20px;border-radius:14px;color:#fff;background:var(--em);transition:background .3s}
+#hero.busy{background:var(--busy)}#hero.paused{background:#555}
+#state{font-size:44px;font-weight:800;line-height:1}
+#timer{font-size:56px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+#hero .row{margin-top:14px}#hero button{border-color:#fff;color:#fff}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:14px}
+.tile{background:var(--soft);padding:12px 14px;border-radius:10px}
+.tile b{display:block;font-size:26px;font-variant-numeric:tabular-nums}
+.bar{display:grid;grid-template-columns:7em 1fr auto;gap:10px;align-items:center;margin:6px 0}
+.bar i{display:block;height:22px;background:var(--em);border-radius:4px;min-width:2px}
+.bar .n{font-variant-numeric:tabular-nums;font-size:14px}
+.cols{display:flex;align-items:flex-end;gap:3px;height:120px;border-bottom:1px solid var(--line)}
+.cols i{flex:1;background:var(--em);border-radius:3px 3px 0 0;min-height:1px}
+.cols i.peak{background:var(--busy)}
+.axis{display:flex;justify-content:space-between;font-size:12px;opacity:.7;margin-top:4px}
+.visit{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.visit select{min-width:0;width:100%}
+.warn{background:var(--pink);padding:2px 8px;border-radius:6px;font-size:13px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+</style></head><body><main>
+<nav><h1>Bathroom tracker</h1><a href="/setup">Setup</a></nav>
+
+<section id="hero"><div id="state">…</div><div id="timer"></div><div id="sub" class="muted" style="opacity:.9"></div>
+<div class="row"><button id="pause" type="button">Pause camera</button><button id="free" type="button" hidden>Mark as free</button></div></section>
+
+<div class="tiles">
+<div class="tile">Visits today<b id="tVisits">0</b></div>
+<div class="tile">Time today<b id="tTime">0m</b></div>
+<div class="tile">Longest ever<b id="tLong">–</b><span id="tLongWho" class="muted"></span></div>
+<div class="tile">Most in one day<b id="tBusy">–</b><span id="tBusyWho" class="muted"></span></div>
+</div>
+
+<h2>Today by person</h2><div id="today"></div>
+<h2>This week's leaderboard</h2>
+<table><thead><tr><th>Who</th><th>Visits</th><th>Total</th><th>Average</th><th>Longest</th></tr></thead><tbody id="week"></tbody></table>
+<h2>Busiest hours (last 30 days)</h2><div id="hours" class="cols"></div><div class="axis"><span>12am</span><span>6am</span><span>12pm</span><span>6pm</span><span>11pm</span></div>
+<h2>Visits per day (last 14 days)</h2><div id="days" class="cols"></div><div class="axis"><span id="d0"></span><span>today</span></div>
+<h2>Recent visits</h2><p class="muted">Fix a name with the menu, or delete a visit that was a mistake.</p><div id="recent"></div>
+<p class="muted" id="status"></p>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dur=s=>{s=Math.round(s||0);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h?`${h}h ${m}m`:m?`${m}m ${r}s`:`${r}s`};
+const clock=ts=>new Date(ts*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+const day=ts=>new Date(ts*1000).toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'});
+let S=null,people=[],offset=0;
+async function api(url,method='GET',body){const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body)});return r.json()}
+function tick(){
+  if(!S)return;const st=S.state,hero=$('hero');
+  hero.className=st.paused?'paused':st.occupied?'busy':'';
+  $('pause').textContent=st.paused?'Resume camera':'Pause camera';
+  $('free').hidden=!st.occupied;
+  if(st.paused){$('state').textContent='Paused';$('timer').textContent='';$('sub').textContent='Camera is off. Nothing is being tracked.'}
+  else if(st.occupied){const s=Math.max(0,Date.now()/1000-offset-st.since);$('state').textContent='Occupied';
+    $('timer').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(Math.floor(s%60)).padStart(2,'0');$('sub').textContent='since '+clock(st.since)}
+  else{$('state').textContent='Free';$('timer').textContent='';$('sub').textContent=st.today+' visits today'}
+}
+function render(){
+  const t=S.today;$('tVisits').textContent=t.visits;$('tTime').textContent=dur(t.total);
+  const L=S.records.longest,B=S.records.busiest_day;
+  $('tLong').textContent=L?dur(L.duration):'–';$('tLongWho').textContent=L?`${L.name}, ${day(L.start_ts)}`:'';
+  $('tBusy').textContent=B?B.n:'–';$('tBusyWho').textContent=B?`${B.name}, ${B.d}`:'';
+  const max=Math.max(1,...t.people.map(p=>p.visits));
+  $('today').innerHTML=t.people.length?t.people.map(p=>`<div class="bar"><span>${esc(p.name)}</span><i style="width:${p.visits/max*100}%"></i><span class="n">${p.visits} · ${dur(p.total)}</span></div>`).join(''):'<p class="muted">No visits yet today.</p>';
+  $('week').innerHTML=S.week.length?S.week.map((p,i)=>`<tr><td>${i==0?'🏆 ':''}${esc(p.name)}</td><td>${p.visits}</td><td>${dur(p.total)}</td><td>${dur(p.avg)}</td><td>${dur(p.longest)}</td></tr>`).join(''):'<tr><td colspan="5" class="muted">No visits this week yet.</td></tr>';
+  const hm=Math.max(1,...S.hours);$('hours').innerHTML=S.hours.map((n,h)=>`<i class="${n==hm&&n?'peak':''}" style="height:${n/hm*100}%" title="${h}:00 · ${n} visits"></i>`).join('');
+  const dm=Math.max(1,...S.last14.map(d=>d.n));$('days').innerHTML=S.last14.map(d=>`<i style="height:${d.n/dm*100}%" title="${d.day} · ${d.n} visits"></i>`).join('');
+  $('d0').textContent=S.last14[0].day;
+  const opts=n=>['Unknown',...people.filter(p=>p!=='Unknown')].concat(people.includes(n)||n==='Unknown'?[]:[n]).map(p=>`<option ${p===n?'selected':''}>${esc(p)}</option>`).join('');
+  $('recent').innerHTML=S.recent.map(v=>`<div class="visit"><div><select data-id="${v.id}" aria-label="Who">${opts(v.name)}</select>
+    <div class="muted">${day(v.start_ts)} ${clock(v.start_ts)} · ${dur(v.duration)} ${v.status=='timeout'?'<span class="warn">not counted: no exit seen</span>':''}</div></div>
+    ${v.status=='timeout'?`<button data-keep="${v.id}" type="button">Count it</button>`:'<span></span>'}<button data-del="${v.id}" type="button" aria-label="Delete visit">Delete</button></div>`).join('')||'<p class="muted">No visits yet.</p>';
+  $('status').textContent='Camera: '+S.status;
+}
+async function load(){try{S=await api('/api/stats');offset=Date.now()/1000-S.now;render();tick()}catch(e){$('status').textContent='Can\'t reach the Pi. Retrying…'}}
+$('recent').addEventListener('change',async e=>{if(e.target.dataset.id){await api('/api/visit/'+e.target.dataset.id,'POST',{name:e.target.value});load()}});
+$('recent').addEventListener('click',async e=>{const d=e.target.dataset;if(d.del){await api('/api/visit/'+d.del,'DELETE');load()}if(d.keep){await api('/api/visit/'+d.keep,'POST',{keep:1});load()}});
+$('pause').addEventListener('click',async()=>{await api('/api/pause','POST',{paused:!S.state.paused});load()});
+$('free').addEventListener('click',async()=>{await api('/api/mark_free','POST',{});load()});
+api('/api/people').then(r=>{people=r.people;load()});
+setInterval(load,5000);setInterval(tick,1000);
+}
+</script></body></html>

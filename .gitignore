@@ -1,0 +1,6 @@
+# Personal data stays on the Pi
+data/
+faces/
+models/
+config.json
+__pycache__/

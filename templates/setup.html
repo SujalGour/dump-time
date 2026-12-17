@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tracker setup</title>
+{% include "base_style.html" %}
+<style>
+.view{position:relative;background:#000;border-radius:10px;overflow:hidden;touch-action:manipulation;aspect-ratio:4/3}
+.view img,.view canvas{display:block;width:100%;height:100%;object-fit:contain}
+.view canvas{position:absolute;inset:0;height:100%;cursor:crosshair}
+.mode button[aria-pressed=true]{background:var(--em);color:#04140d}
+.note{background:var(--pink);padding:12px 14px;border-radius:10px;margin:12px 0}
+progress{width:100%;height:18px}
+.person{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+</style></head><body><main>
+<nav><h1>Setup</h1><a href="/">Dashboard</a></nav>
+<p class="muted" id="status"></p>
+
+<h2>1. Draw the zones</h2>
+<p>Tap the picture to place corners. Draw the <b>door zone</b> around the bathroom doorway, a bit bigger than the door. Then draw the <b>privacy mask</b> over anything inside the bathroom the camera could see when the door is open: it's blacked out before anything else happens.</p>
+<div class="row mode"><button id="mDoor" type="button" aria-pressed="true">Door zone</button><button id="mMask" type="button" aria-pressed="false">Privacy mask</button></div>
+<div class="view" style="margin-top:10px"><img id="cam" alt="Live camera view, shown only while this page is open"><canvas id="cv"></canvas></div>
+<div class="row" style="margin-top:10px"><button id="undo" type="button">Undo point</button><button id="clear" type="button">Clear this zone</button><button id="save" class="solid" type="button">Save zones</button><span id="saved" class="muted"></span></div>
+<p class="muted">Orange = door zone, black = privacy mask. Green boxes are people walking, red when they're in the door zone; blue boxes are faces.</p>
+
+<h2>2. Add faces</h2>
+<p>Each person stands in the hallway 1–2 m from the camera, facing it, in good light. Only one face should be in view.</p>
+<div class="row"><input id="name" placeholder="Name" maxlength="30" aria-label="Name"><button id="add" class="solid" type="button">Start</button></div>
+<div id="enroll" hidden style="margin-top:12px"><progress id="prog" max="20" value="0"></progress><p id="emsg"></p></div>
+<div id="people"></div>
+
+<div class="note">The camera picture is made only while this page is open, and never saved. Only face fingerprints (numbers, not photos) and visit times are stored on the Pi.</div>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(url,method='GET',body){const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body)});return r.json()}
+let zones={door_zone:[],privacy_mask:[]},mode='door_zone';
+const img=$('cam'),cv=$('cv'),ctx=cv.getContext('2d');
+function draw(){
+  cv.width=img.clientWidth;cv.height=img.clientHeight;ctx.clearRect(0,0,cv.width,cv.height);
+  for(const [k,col,fill] of [['privacy_mask','#000','rgba(0,0,0,.6)'],['door_zone','#ffa000','rgba(255,160,0,.18)']]){
+    const p=zones[k];if(!p.length)continue;ctx.beginPath();p.forEach(([x,y],i)=>ctx[i?'lineTo':'moveTo'](x*cv.width,y*cv.height));
+    if(p.length>2){ctx.closePath();ctx.fillStyle=fill;ctx.fill()}ctx.lineWidth=3;ctx.strokeStyle=col;ctx.stroke();
+    p.forEach(([x,y])=>{ctx.beginPath();ctx.arc(x*cv.width,y*cv.height,6,0,7);ctx.fillStyle=k==mode?'#fff':col;ctx.fill();ctx.stroke()})}
+}
+function refresh(){const n=new Image();n.onload=()=>{img.src=n.src;draw();setTimeout(refresh,700)};n.onerror=()=>setTimeout(refresh,2000);n.src='/api/snapshot.jpg?'+Date.now()}
+cv.addEventListener('click',e=>{const r=cv.getBoundingClientRect();zones[mode].push([(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]);$('saved').textContent='Not saved yet';draw()});
+const setMode=m=>{mode=m;$('mDoor').setAttribute('aria-pressed',m=='door_zone');$('mMask').setAttribute('aria-pressed',m=='privacy_mask');draw()};
+$('mDoor').onclick=()=>setMode('door_zone');$('mMask').onclick=()=>setMode('privacy_mask');
+$('undo').onclick=()=>{zones[mode].pop();draw()};$('clear').onclick=()=>{zones[mode]=[];draw()};
+$('save').onclick=async()=>{if(zones.door_zone.length&&zones.door_zone.length<3){$('saved').textContent='The door zone needs at least 3 corners';return}
+  await api('/api/zones','POST',zones);$('saved').textContent='Saved ✓'};
+addEventListener('resize',draw);
+async function people(){const r=await api('/api/people');
+  $('people').innerHTML=r.faces_ready?(r.people.map(p=>`<div class="person"><span>${esc(p)}</span><span class="row"><button type="button" data-rm="${esc(p)}">Remove face</button><button type="button" data-rmall="${esc(p)}">Remove face and visits</button></span></div>`).join('')||'<p class="muted">Nobody added yet.</p>'):'<p class="note">Face models are missing. Run setup.sh on the Pi.</p>'}
+$('people').addEventListener('click',async e=>{const d=e.target.dataset;const n=d.rm||d.rmall;if(!n)return;await api('/api/people/'+encodeURIComponent(n)+(d.rmall?'?visits=1':''),'DELETE');people()});
+let poll=null;
+async function enrollPoll(){const r=await api('/api/enroll');if(!r.name)return;$('enroll').hidden=false;$('prog').max=r.target;$('prog').value=r.got;$('emsg').textContent=r.msg;
+  if(r.active)poll=setTimeout(enrollPoll,600);else{people();$('add').disabled=false}}
+$('add').onclick=async()=>{const r=await api('/api/people','POST',{name:$('name').value});if(!r.ok){$('emsg').textContent=r.msg;$('enroll').hidden=false;return}$('add').disabled=true;clearTimeout(poll);enrollPoll()};
+async function status(){try{const s=await api('/api/stats');$('status').textContent='Camera: '+s.status}catch(e){}setTimeout(status,3000)}
+api('/api/zones').then(z=>{zones=z;draw()});people();refresh();status();
+}
+</script></body></html>
